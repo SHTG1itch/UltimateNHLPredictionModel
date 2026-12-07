@@ -196,6 +196,23 @@ def test_backtest_can_train_on_unscored_warmup_seasons() -> None:
     assert "season_20232024_log_loss" not in metrics
 
 
+def test_backtest_withholds_all_same_date_results() -> None:
+    early = {
+        "game_id": 1, "season": 20242025, "game_date": "2025-01-01",
+        "start_time_utc": "2025-01-01T22:00:00Z", "home_team": "A", "away_team": "B",
+        "home_score": 3, "away_score": 1,
+    }
+    late = {
+        **early, "game_id": 2, "start_time_utc": "2025-01-02T00:00:00Z",
+        "home_team": "C", "away_team": "D",
+    }
+    changed = {**early, "home_score": 0}
+    predictions, _ = backtest([late, early])
+    counterfactual, _ = backtest([changed, late])
+    for key in ("home_win_probability", "home_rate_probability", "elo_probability"):
+        assert predictions[1][key] == counterfactual[1][key]
+
+
 def test_mp_cleaner_is_positive_definite_and_detects_signal() -> None:
     rng = np.random.default_rng(7)
     common = rng.normal(size=(500, 1))

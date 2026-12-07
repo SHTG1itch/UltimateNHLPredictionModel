@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import date
+from itertools import groupby
 from math import exp, log, pi, sqrt
 from typing import Iterable
 
@@ -686,48 +687,52 @@ def backtest(
     elo: defaultdict[str, float] = defaultdict(lambda: 1500.0)
     current_season: int | None = None
 
-    for row in sorted(games, key=lambda game: (game["start_time_utc"], game["game_id"])):
-        if current_season is not None and row.get("season") != current_season:
+    ordered_games = sorted(games, key=lambda game: (game["game_date"], game["start_time_utc"], game["game_id"]))
+    for game_date, slate in groupby(ordered_games, key=lambda game: game["game_date"]):
+        slate = list(slate)
+        season = slate[0].get("season", current_season)
+        if current_season is not None and season != current_season:
             model.start_new_season()
-        current_season = row.get("season", current_season)
-        played_on = date.fromisoformat(row["game_date"])
-        home, away = _franchise(row["home_team"]), _franchise(row["away_team"])
-        details = model.predict_details(home, away, played_on)
-        probability = details["home_win_probability"]
-        outcome = int(row["home_score"] > row["away_score"])
+        current_season = season
+        played_on = date.fromisoformat(game_date)
         home_rate_probability = home_wins / games_seen
-        elo_probability = 1.0 / (
-            1.0
-            + 10.0
-            ** ((elo[away] - elo[home] - 35.0) / 400.0)
-        )
-        if evaluation_start_season is None or current_season >= evaluation_start_season:
-            clipped = min(max(probability, 1e-12), 1.0 - 1e-12)
-            losses.append(-(outcome * log(clipped) + (1 - outcome) * log(1 - clipped)))
-            home_rate_losses.append(
-                -(outcome * log(home_rate_probability) + (1 - outcome) * log(1 - home_rate_probability))
-            )
-            elo_losses.append(
-                -(outcome * log(elo_probability) + (1 - outcome) * log(1 - elo_probability))
-            )
-            correct += int((probability >= 0.5) == bool(outcome))
-            predictions.append(
-                {
-                    **row,
-                    **details,
-                    "home_rate_probability": home_rate_probability,
-                    "elo_probability": elo_probability,
-                    "home_win": outcome,
-                    "log_loss": losses[-1],
-                }
-            )
-        # The result becomes available only after its prediction is recorded.
-        model.update(home, away, played_on, bool(outcome), row)
-        home_wins += outcome
-        games_seen += 1.0
-        elo_change = 20.0 * (outcome - elo_probability)
-        elo[home] += elo_change
-        elo[away] -= elo_change
+        results = []
+        for row in slate:
+            home, away = _franchise(row["home_team"]), _franchise(row["away_team"])
+            details = model.predict_details(home, away, played_on)
+            probability = details["home_win_probability"]
+            outcome = int(row["home_score"] > row["away_score"])
+            elo_probability = 1.0 / (1.0 + 10.0 ** ((elo[away] - elo[home] - 35.0) / 400.0))
+            results.append((home, away, outcome, elo_probability, row))
+            if evaluation_start_season is None or current_season >= evaluation_start_season:
+                clipped = min(max(probability, 1e-12), 1.0 - 1e-12)
+                losses.append(-(outcome * log(clipped) + (1 - outcome) * log(1 - clipped)))
+                home_rate_losses.append(
+                    -(outcome * log(home_rate_probability) + (1 - outcome) * log(1 - home_rate_probability))
+                )
+                elo_losses.append(
+                    -(outcome * log(elo_probability) + (1 - outcome) * log(1 - elo_probability))
+                )
+                correct += int((probability >= 0.5) == bool(outcome))
+                predictions.append(
+                    {
+                        **row,
+                        **details,
+                        "home_rate_probability": home_rate_probability,
+                        "elo_probability": elo_probability,
+                        "home_win": outcome,
+                        "log_loss": losses[-1],
+                    }
+                )
+        # Start times cannot establish when overlapping games ended. Publish the
+        # whole NHL date's slate before assimilating any of its final scores.
+        for home, away, outcome, elo_probability, row in results:
+            model.update(home, away, played_on, bool(outcome), row)
+            home_wins += outcome
+            games_seen += 1.0
+            elo_change = 20.0 * (outcome - elo_probability)
+            elo[home] += elo_change
+            elo[away] -= elo_change
 
     if not predictions:
         raise ValueError("evaluation start season excludes every game")
@@ -809,7 +814,7 @@ def fit(
         else BayesianPlackettLuce(teams | {_franchise(team) for team in extra_teams}, **model_options)
     )
     current_season: int | None = None
-    for row in sorted(games, key=lambda game: (game["start_time_utc"], game["game_id"])):
+    for row in sorted(games, key=lambda game: (game["game_date"], game["start_time_utc"], game["game_id"])):
         if current_season is not None and row.get("season") != current_season:
             model.start_new_season()
         current_season = row.get("season", current_season)
