@@ -9,12 +9,12 @@ not something guaranteed by naming sophisticated methods.
 
 ## Statistical model
 
-For home team \(h\) and away team \(a\), the two-item Plackett-Luce likelihood
+For home team $h$ and away team $a$, the two-item Plackett-Luce likelihood
 (the Bradley-Terry special case) is
 
-\[
+$$
 P(h \succ a) = \sigma(s_h - s_a + \boldsymbol{\beta}^{T}\mathbf{x}_{ha}).
-\]
+$$
 
 The context vector contains home ice, schedule fatigue, and rolling contrasts
 for expected-goal share, shot share, special teams, total-shot-attempt share
@@ -24,15 +24,15 @@ league-average pseudo-counts and exponentially decayed
 sufficient statistics. Current-game statistics never enter its own prediction.
 The SAT contrast is scaled by 0.44 after corrected-history validation.
 
-Schedule fatigue is computed entirely from prior game dates. If \(B_i\) marks a
-back-to-back and \(N_{i,5}\) is team \(i\)'s number of prior games in the last
+Schedule fatigue is computed entirely from prior game dates. If $B_i$ marks a
+back-to-back and $N_{i,5}$ is team $i$'s number of prior games in the last
 five days, its scalar cost is
 
-\[
+$$
 F_i=B_i+0.25\max(N_{i,5}-1,0),
-\]
+$$
 
-and the model receives \(F_a-F_h\). Validation rejected treating every extra
+and the model receives $F_a-F_h$. Validation rejected treating every extra
 off-day as distinct; the back-to-back plus congestion representation was both
 simpler and more accurate.
 
@@ -42,22 +42,22 @@ of the Coyotes' full roster, reserve list, draft picks, and hockey operations to
 the Utah franchise in 2024 ([NHL Public Relations](https://www.nhl.com/utah/news/nhl-bog-approves-establishment-of-new-franchise-in-utah-x8485)).
 
 The latent team strengths and context coefficients have a multivariate Gaussian
-posterior. If \(\mathbf{m}\) and \(\mathbf{C}\) are the prior mean and covariance,
-the local logistic curvature is \(w=p(1-p)\), and one online Laplace step uses
+posterior. If $\mathbf{m}$ and $\mathbf{C}$ are the prior mean and covariance,
+the local logistic curvature is $w=p(1-p)$, and one online Laplace step uses
 
-\[
+$$
 \mathbf{C}' = \mathbf{C} -
 \frac{w(\mathbf{C}\mathbf{x})(\mathbf{C}\mathbf{x})^T}
 {1 + w\mathbf{x}^T\mathbf{C}\mathbf{x}}, \qquad
 \mathbf{m}' = \mathbf{m} + \mathbf{C}'\mathbf{x}(y-p).
-\]
+$$
 
 This rank-one Sherman-Morrison form avoids a matrix inverse per game. Posterior
 predictions integrate uncertainty with MacKay's logistic-Gaussian approximation
-\(\sigma(\mu/\sqrt{1+\pi\sigma^2/8})\). Team ratings partially pool 60% toward
+$\sigma(\mu/\sqrt{1+\pi\sigma^2/8})$. Team ratings partially pool 60% toward
 their previous value between seasons, while covariance increases to represent
 roster turnover. The initial team prior variance is 0.20 and daily diffusion is
-\(10^{-7}\), both selected conservatively to avoid early-season overconfidence
+$10^{-7}$, both selected conservatively to avoid early-season overconfidence
 and unsupported day-to-day drift.
 
 ### Player, chemistry, and matchup Elo
@@ -68,10 +68,10 @@ their weighted Elo supplies 80% of lineup strength, and the last observed starte
 supplies 20%. The current game's participants remain unavailable until after its
 forecast. Skater $i$'s postgame update is
 
-\[
+$$
 R_i' = R_i + 6(y-p)n w_i
 +0.65\operatorname{clip}(q_i-w_i\textstyle\sum_j q_j,-2,2),
-\]
+$$
 
 where $nw_i$ adjusts the team-result residual for usage and
 $q_i=G_i+0.7A_i+0.08S_i+0.15\,\mathrm{plusminus}_i$ is raw effectiveness.
@@ -102,38 +102,38 @@ feature horizon is certainly correct:
    a half-life of about three team games, tempered James-Stein team effects, and
    conservative score-margin evidence.
 
-For the second member, let \(p\) be the number of teams, \(\mathbf{s}\) their
+For the second member, let $p$ be the number of teams, $\mathbf{s}$ their
 posterior means, and
-\(\bar v=\operatorname{tr}(\mathbf{C}_{s})/p\) their pooled posterior variance.
+$\bar v=\operatorname{tr}(\mathbf{C}_{s})/p$ their pooled posterior variance.
 The positive-part estimator used at prediction time is
 
-\[
+$$
 \kappa = \max\!\left(0, 1-
 \rho\frac{(p-2)\bar v}{\sum_i(s_i-\bar s)^2}\right), \qquad
 \tilde s_i=\bar s+\kappa(s_i-\bar s),
-\]
+$$
 
-with \(\rho=0.22\). The theorem's \(p\ge3\) boundary is enforced, and
-\(\rho=0\) is the exact no-shrinkage ablation. Shrinkage changes forecasts but
+with $\rho=0.22$. The theorem's $p\ge3$ boundary is enforced, and
+$\rho=0$ is the exact no-shrinkage ablation. Shrinkage changes forecasts but
 does not destructively overwrite the learned posterior. The classical
-\(\rho=1\) coefficient was far too strong for correlated, evolving NHL ratings;
+$\rho=1$ coefficient was far too strong for correlated, evolving NHL ratings;
 it remains an audited rejection rather than being retained for its name.
 
-Let \(p_{k,t}\) be member \(k\)'s pre-game probability. The raw mixture is
+Let $p_{k,t}$ be member $k$'s pre-game probability. The raw mixture is
 
-\[
+$$
 q_t=0.55p_{\mathrm{possession},t}
 +0.45p_{\mathrm{fast},t}.
-\]
+$$
 
-The reported probability is \(\hat p_t=\sigma(1.10\operatorname{logit}(q_t))\).
+The reported probability is $\hat p_t=\sigma(1.10\operatorname{logit}(q_t))$.
 This fixed temperature improved the richer model's validation and aggregate
 proper scores without changing winner classifications. Each ledger row records
 the calibrated and raw probabilities, both member probabilities, and weights.
 
 Every ledger row also reports the latent log-odds margin mean and standard
 deviation. The 95% epistemic bounds are
-\(\sigma(\mu-1.96\sigma_m)\) and \(\sigma(\mu+1.96\sigma_m)\). These describe
+$\sigma(\mu-1.96\sigma_m)$ and $\sigma(\mu+1.96\sigma_m)$. These describe
 parameter uncertainty in the underlying win propensity, not a confidence
 interval for the binary outcome of one inherently random game.
 
@@ -144,9 +144,9 @@ loser, a conservative Davidson-inspired tie treatment; the moneyline evaluation
 target remains the actual winner. That member's regulation evidence is
 multiplied by
 
-\[
+$$
 1 + 0.35\log(\max(|G_h-G_a|,1)),
-\]
+$$
 
 so a blowout carries somewhat more rating information without growing linearly
 with score margin. The possession member omits this term, allowing model
@@ -160,11 +160,11 @@ never included in its metrics. Evaluation then follows the information order
 of a live prediction:
 
 1. Sort games by official UTC start time.
-2. Predict game \(t\) using only results and boxscores before \(t\).
+2. Predict game $t$ using only results and boxscores before $t$.
 3. Record the mixture probability, member probabilities and weights, baselines,
    and proper scoring rules.
 4. Only then update the team posterior, rolling strategy, player Elo, pair
-   chemistry, matchup history, and last-known lineup with game \(t\).
+   chemistry, matchup history, and last-known lineup with game $t$.
 
 This prevents future leakage. Same-day games use scheduled UTC ordering. Binary
 log loss is the primary selection metric because it rewards calibration and
@@ -177,11 +177,11 @@ Weekly team innovations form an observations-by-teams matrix. Once there are at
 least two observations per team, its correlation eigenvalues are compared with
 the Marchenko-Pastur null ceiling
 
-\[
+$$
 \lambda_+ = (1 + \sqrt{p/n})^2,
-\]
+$$
 
-where \(p\) is the number of teams and \(n\) the weekly samples. Eigenvalues in
+where $p$ is the number of teams and $n$ the weekly samples. Eigenvalues in
 the noise bulk are replaced by their mean, preserving trace, while signal modes
 above the ceiling survive. The positive-definite cleaned covariance becomes the
 correlated diffusion structure for changing team strengths.
@@ -194,7 +194,7 @@ covariance result was published in 1967, not 1955.
 
 On the current seven-season training run, the final 104-week window classifies
 31 of 32 team modes as noise and retains one signal mode above
-\(\lambda_+=2.4171\).
+$\lambda_+=2.4171$.
 The cleaner therefore suppresses the bulk without discarding the supported
 cross-team direction; later windows are classified again from their own data.
 
@@ -303,7 +303,7 @@ tradeoff kept visible rather than hidden in the aggregate.
 The defaults improve mean log loss across the 2022-23 and 2023-24 validation
 seasons while retaining the later seasons as explicit robustness checks.
 The explored grid covered team prior variance 0.05-3.0, context
-variance 0.1-3.0, daily diffusion \(10^{-8}\)-\(10^{-3}\), form decay
+variance 0.1-3.0, daily diffusion $10^{-8}$-$10^{-3}$, form decay
 0.30-0.985, offseason retention 0.3-1.0, and offseason variance 0.005-0.4.
 Later seasons were retained as explicit robustness checks rather than folded
 into one randomly shuffled training score.
