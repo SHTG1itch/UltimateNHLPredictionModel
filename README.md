@@ -2,10 +2,10 @@
 
 A reproducible Python model for pre-game NHL win probabilities. It combines
 sequential Bayesian Plackett-Luce likelihoods with validation-weighted model
-averaging, positive-part James-Stein shrinkage, strict walk-forward evaluation,
-player and lineup-chemistry Elo, opponent-specific history, and random-matrix
-covariance cleaning. "Most accurate" is treated as a measured benchmark outcome,
-not something guaranteed by naming sophisticated methods.
+averaging, positive-part James-Stein shrinkage, player and lineup-chemistry Elo,
+and a Bayesian scoring model. The scoring model accounts for opponent-specific
+special teams, strategic incentives in late ties, and Marchenko–Pastur
+denoising of the covariance used to update team strengths.
 
 ## Statistical model
 
@@ -93,14 +93,15 @@ retain persistent matchup surprises while strongly shrinking rivalry noise.
 
 ### James-Stein shrinkage and model averaging
 
-The CLI averages two complementary specifications rather than assuming that one
-feature horizon is certainly correct:
+The CLI averages three specifications with complementary sources of evidence.
 
 1. `possession` uses xG share, shot share, and SAT share with 0.94 form decay,
    a half-life of about 11 team games.
 2. `fast_james_stein` uses the full six-feature context with 0.80 form decay,
    a half-life of about three team games, tempered James-Stein team effects, and
    conservative score-margin evidence.
+3. `scoring` learns team attack and defense from goals and expected goals and
+   models regulation and extra time separately.
 
 For the second member, let $p$ be the number of teams, $\mathbf{s}$ their
 posterior means, and
@@ -122,20 +123,19 @@ it remains an audited rejection rather than being retained for its name.
 Let $p_{k,t}$ be member $k$'s pre-game probability. The raw mixture is
 
 $$
-q_t=0.55p_{\mathrm{possession},t}
-+0.45p_{\mathrm{fast},t}.
+q_t=0.195p_{\mathrm{possession},t}
++0.455p_{\mathrm{fast},t}+0.35p_{\mathrm{scoring},t}.
 $$
 
-The reported probability is $\hat p_t=\sigma(1.10\operatorname{logit}(q_t))$.
-This fixed temperature improved the richer model's validation and aggregate
-proper scores without changing winner classifications. Each ledger row records
-the calibrated and raw probabilities, both member probabilities, and weights.
+The reported probability is $\hat p_t=\sigma(1.20\operatorname{logit}(q_t))$.
+Each ledger row records the calibrated and raw probabilities, three member
+probabilities, and their weights. `--legacy-model` uses the previous two-member
+weights of 0.55 and 0.45 and temperature of 1.10.
 
-Every ledger row also reports the latent log-odds margin mean and standard
-deviation. The 95% epistemic bounds are
-$\sigma(\mu-1.96\sigma_m)$ and $\sigma(\mu+1.96\sigma_m)$. These describe
-parameter uncertainty in the underlying win propensity, not a confidence
-interval for the binary outcome of one inherently random game.
+Every ledger row also reports a moment-matched latent log-odds margin and
+standard deviation. The approximate 95% epistemic bounds apply the calibrated
+logistic link to $\mu \pm 1.96\sigma_m$ and describe parameter uncertainty in
+the underlying win propensity.
 
 Overtime and shootout results are near-ties: the possession member uses a 0.70
 power likelihood and the fast member uses 0.40. In the fast James-Stein member,
@@ -152,6 +152,44 @@ so a blowout carries somewhat more rating information without growing linearly
 with score margin. The possession member omits this term, allowing model
 averaging to protect forecasts when margin is misleading.
 
+### Regulation scoring and strategic ties
+
+For attack $i$ and defense $j$, the model learns the log scoring rate
+$\log\lambda_{ij}=b+\alpha_i+\delta_j+\boldsymbol{\beta}^{T}\mathbf{x}_{ij}$.
+The context includes home ice, back-to-back fatigue, and the power play's
+conversion rate against the opponent's penalty kill. Smoothed conversion and
+allowance rates combine multiplicatively and scale with the opponent's penalty
+exposure. A Gaussian posterior is updated using a Poisson working likelihood.
+The expected-goals term receives nine times the weight of realized goals when
+available. This is a validation-tuned likelihood weight for correlated evidence.
+For an overtime or shootout game, the regulation goals are the tied score at
+60 minutes. The aggregate xG observation is downweighted by 5% for its extra
+playing time because this dataset has no period-level xG.
+
+The model splits the probability of an eventual home win into two paths.
+
+$$
+P(\text{home wins})=P(\text{home wins in regulation})
++P(\text{tied after regulation})P(\text{home wins in extra time}\mid\text{tie}).
+$$
+
+Poisson scoring rates give the initial regulation probabilities. If tied with
+five minutes remaining, both teams can protect or press. Pressing raises both
+own scoring and counterattack exposure. The model computes next-goal
+probabilities for each action pair and iterates logit best responses so each
+team's tactics depend on the other's. The regular-season payoff includes the
+guaranteed point for reaching overtime, while the playoff payoff is the
+probability of winning the game. Tactical inputs are modeled assumptions
+because the CSV only gives aggregate outcomes. [NHL Rule 84](https://media.nhl.com/site/asset/public/ext/2025-26/2025-26Rules.pdf#page=140)
+and [McKelvey and Palfrey (1995)](https://doi.org/10.1006/game.1995.1023) supply
+the rules and the logit best-response framework.
+
+Separate Beta posteriors for regular-season and playoff extra time estimate
+the conditional home edge, with a smaller team-strength term than in
+regulation. Prior games also calibrate the probability of a regulation tie.
+The prediction ledger includes both regulation and overtime probabilities,
+the conditional home extra-time probability, and the scoring rates.
+
 ## Walk-forward protocol
 
 The 2019-20 and 2020-21 seasons are unscored warm-up history. They initialize
@@ -159,32 +197,39 @@ the sequential state before the fixed five-season evaluation window; they are
 never included in its metrics. Evaluation then follows the information order
 of a live prediction:
 
-1. Sort games by official UTC start time.
-2. Predict game $t$ using only results and boxscores before $t$.
+1. Group games by NHL schedule date and sort each slate by official UTC start time.
+2. Predict the entire slate using completed games from earlier schedule dates.
 3. Record the mixture probability, member probabilities and weights, baselines,
    and proper scoring rules.
-4. Only then update the team posterior, rolling strategy, player Elo, pair
-   chemistry, matchup history, and last-known lineup with game $t$.
+4. Update the posteriors, rolling strategy, player Elo, pair chemistry, matchup
+   history, and last-known lineup after recording the slate.
 
-This prevents future leakage. Same-day games use scheduled UTC ordering. Binary
-log loss is the primary selection metric because it rewards calibration and
+Start times alone cannot establish when an overlapping game ended. Withholding
+same-date results makes the benchmark reproducible without finalization
+timestamps. Binary log loss is the primary metric because it rewards calibration and
 penalizes unjustified certainty; Brier score and winner accuracy are also
 reported. The prediction ledger makes every forecast auditable.
 
 ## Marchenko-Pastur and Wigner
 
-Weekly team innovations form an observations-by-teams matrix. Once there are at
-least two observations per team, its correlation eigenvalues are compared with
-the Marchenko-Pastur null ceiling
+The scoring model aggregates attack and defense innovations by completed week
+and normalizes them by scoring exposure. One goal drives both the attack and
+the opponent's defense innovation, so the schedule alone creates covariance.
+The model whitens that shared-observation covariance before comparing eigenvalues
+with the Marchenko–Pastur upper edge.
 
 $$
-\lambda_+ = (1 + \sqrt{p/n})^2,
+\lambda_+ = \widehat{\sigma}_\mathrm{noise}^{2}
+\left(1+\sqrt{\frac{p}{n-1}}\right)^2.
 $$
 
-where $p$ is the number of teams and $n$ the weekly samples. Eigenvalues in
-the noise bulk are replaced by their mean, preserving trace, while signal modes
-above the ceiling survive. The positive-definite cleaned covariance becomes the
-correlated diffusion structure for changing team strengths.
+Here $p$ is the number of retained attack and defense directions, and $n$ is
+the number of completed weeks in the rolling window. The fitted bulk variance
+$\widehat{\sigma}_\mathrm{noise}^{2}$ sets the noise scale. Bulk eigenvalues are
+pooled and above-edge modes retain their separation. The cleaned matrix is
+mapped back to team coordinates and mixed equally with independent drift. The
+first two members also use their original weekly team-result residual cleaner
+with a unit-variance null.
 
 Wigner's 1955 semicircle law came from nuclear-physics random matrices, but it
 describes symmetric random matrices, not sample covariance matrices. The code
@@ -192,15 +237,14 @@ reports a Wigner radius as a spectral diagnostic and deliberately does not mix
 it into the Marchenko-Pastur covariance cutoff. Marchenko and Pastur's sample
 covariance result was published in 1967, not 1955.
 
-On the current seven-season training run, the final 104-week window classifies
-31 of 32 team modes as noise and retains one signal mode above
-$\lambda_+=2.4171$.
-The cleaner therefore suppresses the bulk without discarding the supported
-cross-team direction; later windows are classified again from their own data.
+The scoring cleaner classified all 63 identifiable modes as noise in the final
+104-week window, with $\lambda_+=3.1758$. The result-based cleaner retained one
+of its 32 team modes, with $\lambda_+=2.4255$. The cutoff is an asymptotic
+reference for the residual spectrum. A mode above it is a candidate for
+persistent structure, since NHL weeks need not be independent.
 
-The CLI reports `mp_upper_edge`, `mp_noise_eigenvalues`,
-`mp_signal_eigenvalues`, and `wigner_radius` from the final window, making this
-decision auditable for every new data refresh.
+The CLI reports the final scoring-window diagnostics under `scoring_mp_*`
+and the result-based diagnostics under `mp_*` and `wigner_radius`.
 
 ## Data pipeline
 
@@ -243,7 +287,7 @@ benchmark can be tied to the data bytes that produced it.
 
 ### Forecast an upcoming date
 
-`nhl-predict predict` fits both posteriors to every completed row in
+`nhl-predict predict` fits the ensemble to every completed row in
 `data/games.csv`, downloads one exact NHL schedule date, and prints home-win
 probabilities, member weights, team/player/chemistry/overall Elo, latent margin
 uncertainty, and 95% epistemic bounds, then writes `artifacts/forecast.csv`. It
@@ -259,8 +303,65 @@ they do not pretend that unrecorded starting-goalie or lineup news is known.
 
 ## Verified benchmark
 
-`nhl-predict backtest --evaluate-from 20212022` writes model and baseline
-probabilities to `artifacts/predictions.csv`. A verified run trained on 9,157
+The same 8,761,262-byte [seven-season dataset](data/README.md) initialized both
+models on 9,157 completed games and scored 6,993 from 2021–22 through 2025–26.
+Settings were selected on the mean 2022–23 and 2023–24 log loss. The table uses
+the same date-slate protocol for all comparisons.
+
+| Model | Log loss | Brier | Accuracy | Correct picks |
+|---|---:|---:|---:|---:|
+| Two-member reference | 0.658174 | 0.233198 | 60.45% | 4,227 |
+| Three-member ensemble | **0.658017** | **0.233106** | **60.53%** | **4,233** |
+
+| Season | Games | Reference log loss | Ensemble log loss | Ensemble accuracy |
+|---|---:|---:|---:|---:|
+| 2021–22 | 1,401 | 0.642485 | 0.644031 | 64.10% |
+| 2022–23 | 1,400 | 0.657132 | 0.655990 | 61.79% |
+| 2023–24 | 1,400 | 0.653466 | 0.652885 | 61.71% |
+| 2024–25 | 1,398 | 0.656321 | 0.657035 | 60.01% |
+| 2025–26 | 1,394 | 0.681575 | 0.680249 | 55.02% |
+
+The average log-loss change was −0.000157. A paired bootstrap resampling NHL
+weeks within each season gave a 95% interval of [−0.001114, +0.000822]. The gain
+is small relative to this uncertainty. Switching off late-tie strategy changed
+win log loss from 0.65801708 to 0.65801701 and regulation-tie log loss from
+0.52977617 to 0.52977752. Switching to independent scoring drift changed win log
+loss to 0.65802202. These ablations show the size of each effect on this dataset.
+
+```powershell
+nhl-predict backtest --evaluate-from 20212022 --output artifacts/current.csv
+nhl-predict backtest --evaluate-from 20212022 --legacy-model --output artifacts/legacy.csv
+nhl-predict backtest --evaluate-from 20212022 --no-strategy --output artifacts/no-strategy.csv
+nhl-predict backtest --evaluate-from 20212022 --no-spectral-drift --output artifacts/no-spectral-drift.csv
+```
+
+### 2026–27 holdout
+
+The ensemble and reference settings were frozen before scoring the first 435
+games of 2026–27, through November 30, 2026. Each model assimilated completed
+slates during the holdout and retained its original settings.
+
+| Model | Log loss | Brier | Accuracy | Correct picks |
+|---|---:|---:|---:|---:|
+| Two-member reference | 0.665953 | 0.236864 | 58.62% | 255 |
+| Three-member ensemble | **0.664446** | **0.236093** | **59.08%** | **257** |
+
+The holdout CSV SHA-256 is
+`55e759f54205efab6fd3e1d895f693f4b42ea8bac1c758a02da9149beeb711f3`.
+Append its rows to the frozen seven-season CSV, keeping just one header. The
+merged input SHA-256 is
+`ca61145a837d5dfc4e90f834140620b5fbccfb452b5ffdb1788b4b413bf2d110`.
+
+```powershell
+nhl-predict download --seasons 20262027 --through 2026-11-30 --output data/holdout-20262027.csv
+python -c "from pathlib import Path; p = Path('data'); (p / 'evaluation-20262027.csv').write_bytes((p / 'games.csv').read_bytes() + (p / 'holdout-20262027.csv').read_bytes().split(b'\n', 1)[1])"
+nhl-predict backtest --input data/evaluation-20262027.csv --evaluate-from 20262027 --output artifacts/holdout.csv
+nhl-predict backtest --input data/evaluation-20262027.csv --evaluate-from 20262027 --legacy-model --output artifacts/holdout-legacy.csv
+```
+
+### Previous benchmark and model selection
+
+The prior release used start-time ordering within a slate. Its benchmark trained on 9,157
 games from 2019-20 through 2025-26 and scored the final 6,993 games. It used an
 8,761,262-byte `data/games.csv` with SHA-256
 `d12100f19744a742cc9ed7fdaf47559eb40635b728714079ecdd0fccf72bb80c` and
@@ -342,9 +443,8 @@ selection score and reported the next two seasons separately:
 An intercept and separate online logit calibrator, faceoff and starter-save
 form, separate fatigue coefficients,
 seasonal home-ice resets, dynamic model weights, schedule-sequence corrections,
-and extra model-average members were rejected because they failed to improve
-the full validation and later-season gate. The simplest validated model remains
-the shipped model.
+and extra model-average members did not pass that release's validation and
+later-season gate.
 
 The full player/matchup layer adds 12 winners over the corrected-SAT team-only
 ablation: four seasons improve and 2025-26 ties. It
@@ -401,5 +501,5 @@ player, chemistry, and matchup layer supplies the stronger winner classification
 - [Charest et al. (2022), *Associations between time zone changes, travel
   distance and performance*](https://doi.org/10.1016/j.jsams.2022.10.005):
   motivates the audited travel candidate and its acclimation assumption.
-- Forward validation preserves temporal order; this implementation enforces it
-  by writing each forecast before updating any posterior or form statistic.
+- Forward validation preserves temporal order by forecasting a full NHL date
+  before updating any posteriors or form statistics from that slate.
