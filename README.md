@@ -70,11 +70,11 @@ forecast. Skater $i$'s postgame update is
 
 $$
 R_i' = R_i + 6(y-p)n w_i
-+0.65\operatorname{clip}(q_i-w_i\textstyle\sum_j q_j,-2,2),
++0.65\mathrm{clip}(q_i-w_i\sum_j q_j,-2,2),
 $$
 
 where $nw_i$ adjusts the team-result residual for usage and
-$q_i=G_i+0.7A_i+0.08S_i+0.15\,\mathrm{plusminus}_i$ is raw effectiveness.
+$q_i=G_i+0.7A_i+0.08S_i+0.15\thinspace\mathrm{plusminus}_i$ is raw effectiveness.
 Goalies receive the team residual plus a bounded saves-above-90.5% update.
 Thus a player's Elo combines results and individual effectiveness without using
 future roster knowledge.
@@ -105,11 +105,11 @@ The CLI averages three specifications with complementary sources of evidence.
 
 For the second member, let $p$ be the number of teams, $\mathbf{s}$ their
 posterior means, and
-$\bar v=\operatorname{tr}(\mathbf{C}_{s})/p$ their pooled posterior variance.
+$\bar v=\mathrm{tr}(\mathbf{C}_{s})/p$ their pooled posterior variance.
 The positive-part estimator used at prediction time is
 
 $$
-\kappa = \max\!\left(0, 1-
+\kappa = \max\left(0, 1-
 \rho\frac{(p-2)\bar v}{\sum_i(s_i-\bar s)^2}\right), \qquad
 \tilde s_i=\bar s+\kappa(s_i-\bar s),
 $$
@@ -127,7 +127,7 @@ q_t=0.195p_{\mathrm{possession},t}
 +0.455p_{\mathrm{fast},t}+0.35p_{\mathrm{scoring},t}.
 $$
 
-The reported probability is $\hat p_t=\sigma(1.20\operatorname{logit}(q_t))$.
+The reported probability is $\hat p_t=\sigma(1.20\thinspace\mathrm{logit}(q_t))$.
 Each ledger row records the calibrated and raw probabilities, three member
 probabilities, and their weights. `--legacy-model` uses the previous two-member
 weights of 0.55 and 0.45 and temperature of 1.10.
@@ -404,7 +404,7 @@ tradeoff kept visible rather than hidden in the aggregate.
 The defaults improve mean log loss across the 2022-23 and 2023-24 validation
 seasons while retaining the later seasons as explicit robustness checks.
 The explored grid covered team prior variance 0.05-3.0, context
-variance 0.1-3.0, daily diffusion $10^{-8}$-$10^{-3}$, form decay
+variance 0.1-3.0, daily diffusion from $10^{-8}$ to $10^{-3}$, form decay
 0.30-0.985, offseason retention 0.3-1.0, and offseason variance 0.005-0.4.
 Later seasons were retained as explicit robustness checks rather than folded
 into one randomly shuffled training score.
