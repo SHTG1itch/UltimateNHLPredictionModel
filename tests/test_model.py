@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import json
 from datetime import date, timedelta
+from io import BytesIO
+from urllib.parse import parse_qs, urlparse
 
 import numpy as np
 
@@ -15,6 +18,7 @@ from nhl_predictor.data import (
     _aggregate_xg,
     _complete_shot_attempts,
     _decode_skaters,
+    _fetch_stats_pages,
     _parse_schedule,
     read_games,
 )
@@ -302,6 +306,21 @@ def test_missing_historical_shot_attempts_are_reconstructed() -> None:
     _complete_shot_attempts(stats)
     assert stats[(1, "H")]["shot_attempts"] == 52.0
     assert stats[(1, "R")]["shot_attempts"] == 40.0
+
+
+def test_stats_report_paginates_through_server_row_cap(monkeypatch) -> None:
+    steps = []
+    rows = [{"gameId": 1, "homeRoad": "H"}, {"gameId": 1, "homeRoad": "R"}]
+
+    def capped_report(request, *, timeout):
+        query = parse_qs(urlparse(request.full_url).query)
+        start = int(query["start"][0])
+        steps.append(start)
+        return BytesIO(json.dumps({"total": len(rows), "data": rows[start:start + 1]}).encode())
+
+    monkeypatch.setattr("nhl_predictor.data.urlopen", capped_report)
+    assert _fetch_stats_pages("https://api.nhle.com/stats/rest/en/team/summary", "test", 1.0, "0.2") == rows
+    assert steps == [0, 1]
 
 
 def test_shots_are_compacted_to_game_team_expected_goals() -> None:

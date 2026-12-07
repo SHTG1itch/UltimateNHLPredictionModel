@@ -6,6 +6,7 @@ import argparse
 import csv
 import hashlib
 import json
+from datetime import date
 from pathlib import Path
 
 from .data import download_seasons, fetch_schedule, read_games
@@ -45,6 +46,7 @@ def main() -> None:
     download = commands.add_parser("download", help="download completed NHL games")
     download.add_argument("--seasons", nargs="+", type=int, required=True)
     download.add_argument("--output", default="data/games.csv")
+    download.add_argument("--through", type=date.fromisoformat, help="include games through this YYYY-MM-DD date")
 
     evaluate = commands.add_parser("backtest", help="run chronological pre-game predictions")
     evaluate.add_argument("--input", default="data/games.csv")
@@ -61,7 +63,7 @@ def main() -> None:
 
     arguments = parser.parse_args()
     if arguments.command == "download":
-        count = download_seasons(arguments.seasons, arguments.output)
+        count = download_seasons(arguments.seasons, arguments.output, through=arguments.through)
         print(
             json.dumps(
                 {

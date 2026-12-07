@@ -14,12 +14,12 @@ nhl-predict download --seasons 20192020 20202021 20212022 20222023 20232024 2024
 The downloader requests team schedules concurrently, deduplicates by official
 game ID, removes preseason games, and sorts by official UTC start time. It also
 downloads four league-wide team reports plus goalie and skater game reports and
-joins them by game ID plus home/road orientation. Monthly skater queries stay
-below the Stats API's 10,000-row cap. It also aggregates MoneyPuck's listed shot
+joins them by game ID plus home/road orientation. It follows the NHL Stats API's
+reported row count across pages and queries skaters by month. It also aggregates MoneyPuck's listed shot
 archives to team-game expected-goal sums. It never imputes incomplete rows.
 
-These team statistics are post-game facts. The walk-forward model updates form
-with them only after forecasting that game, which prevents target leakage.
+These team statistics are post-game facts. The walk-forward model forecasts all
+games on an NHL schedule date before using results or boxscores from that date.
 Skater participation is treated the same way: a forecast uses the last observed
 lineup, then the current lineup updates player and chemistry Elo after the game.
 

@@ -93,44 +93,48 @@ def _fetch_team(team: str, season: int, timeout: float) -> list[dict]:
         raise
 
 
+def _fetch_stats_pages(endpoint: str, expression: str, timeout: float, version: str) -> list[dict]:
+    """Follow the reported total even when the server caps the page size."""
+    tie_breaker = "homeRoad" if "/team/" in endpoint else "playerId"
+    order = json.dumps([
+        {"property": field, "direction": "ASC"} for field in ("gameId", tie_breaker)
+    ], separators=(",", ":"))
+    rows: list[dict] = []
+    seen = set()
+    total = None
+    while total is None or len(rows) < total:
+        query = urlencode({
+            "isAggregate": "false", "isGame": "true", "start": len(rows),
+            "limit": -1, "cayenneExp": expression, "sort": order,
+        })
+        request = Request(f"{endpoint}?{query}", headers={"User-Agent": f"UltimateNHLPredictionModel/{version}"})
+        with urlopen(request, timeout=timeout) as response:  # noqa: S310 - fixed HTTPS host
+            payload = json.load(response)
+        page = payload["data"]
+        page_keys = {(row["gameId"], row.get("homeRoad"), row.get("playerId")) for row in page}
+        reported_total = int(payload["total"])
+        if total is None:
+            total = reported_total
+        if reported_total != total or len(rows) + len(page) > total or (not page and len(rows) < total):
+            raise ValueError(f"NHL Stats report changed during pagination: {endpoint}")
+        if len(page_keys) != len(page) or not seen.isdisjoint(page_keys):
+            raise ValueError(f"duplicate game rows during NHL Stats pagination: {endpoint}")
+        seen.update(page_keys)
+        rows.extend(page)
+    return rows
+
+
 def _fetch_report(season: int, game_type: int, report: str, timeout: float) -> list[dict]:
     """Fetch every team's per-game rows for one compact NHL Stats report."""
-
-    query = urlencode(
-        {
-            "isAggregate": "false",
-            "isGame": "true",
-            "start": 0,
-            "limit": -1,
-            "cayenneExp": f"seasonId={season} and gameTypeId={game_type}",
-        }
-    )
-    request = Request(
-        f"{STATS_API.format(report=report)}?{query}",
-        headers={"User-Agent": "UltimateNHLPredictionModel/0.2"},
-    )
-    with urlopen(request, timeout=timeout) as response:  # noqa: S310 - fixed HTTPS host
-        return json.load(response).get("data", [])
+    expression = f"seasonId={season} and gameTypeId={game_type}"
+    return _fetch_stats_pages(STATS_API.format(report=report), expression, timeout, "0.2")
 
 
 def _fetch_goalies(season: int, game_type: int, timeout: float) -> list[dict]:
     """Fetch league-wide per-game goalie rows for starter identification."""
 
-    query = urlencode(
-        {
-            "isAggregate": "false",
-            "isGame": "true",
-            "start": 0,
-            "limit": -1,
-            "cayenneExp": f"seasonId={season} and gameTypeId={game_type}",
-        }
-    )
-    request = Request(
-        f"{GOALIE_STATS_API}?{query}",
-        headers={"User-Agent": "UltimateNHLPredictionModel/0.3"},
-    )
-    with urlopen(request, timeout=timeout) as response:  # noqa: S310 - fixed HTTPS host
-        return json.load(response).get("data", [])
+    expression = f"seasonId={season} and gameTypeId={game_type}"
+    return _fetch_stats_pages(GOALIE_STATS_API, expression, timeout, "0.3")
 
 
 def _fetch_skaters(
@@ -140,32 +144,12 @@ def _fetch_skaters(
     month: int,
     timeout: float,
 ) -> list[dict]:
-    """Fetch one month of game-grain skater rows below the API's 10k cap."""
+    """Fetch one month of game-grain skater rows."""
 
     start = date(year, month, 1)
     end = date(year, month, monthrange(year, month)[1])
-    query = urlencode(
-        {
-            "isAggregate": "false",
-            "isGame": "true",
-            "start": 0,
-            "limit": -1,
-            "cayenneExp": (
-                f'seasonId={season} and gameTypeId={game_type} '
-                f'and gameDate>="{start}" and gameDate<="{end}"'
-            ),
-        }
-    )
-    request = Request(
-        f"{SKATER_STATS_API}?{query}",
-        headers={"User-Agent": "UltimateNHLPredictionModel/0.4"},
-    )
-    with urlopen(request, timeout=timeout) as response:  # noqa: S310 - fixed HTTPS host
-        payload = json.load(response)
-    rows = payload.get("data", [])
-    if payload.get("total", len(rows)) >= 10_000:
-        raise ValueError(f"skater report hit API cap for {year}-{month:02d}")
-    return rows
+    expression = f'seasonId={season} and gameTypeId={game_type} and gameDate>="{start}" and gameDate<="{end}"'
+    return _fetch_stats_pages(SKATER_STATS_API, expression, timeout, "0.4")
 
 
 def _encode_skaters(rows: list[dict]) -> str:
@@ -303,6 +287,7 @@ def download_seasons(
     seasons: list[int],
     output: str | Path,
     *,
+    through: date | None = None,
     workers: int = 8,
     timeout: float = 30.0,
 ) -> int:
@@ -322,7 +307,11 @@ def download_seasons(
         }
         for future in as_completed(futures):
             for game in future.result():
-                if game.get("gameState") in {"FINAL", "OFF"}:
+                if (
+                    game.get("gameState") in {"FINAL", "OFF"}
+                    and game.get("gameType") in {2, 3}
+                    and (through is None or date.fromisoformat(game["gameDate"]) <= through)
+                ):
                     games[int(game["id"])] = game
 
     # MoneyPuck publishes these exact season archives for non-commercial use.
@@ -344,7 +333,10 @@ def download_seasons(
         for future in as_completed(futures):
             report = futures[future]
             for record in future.result():
-                values = stats.setdefault((int(record["gameId"]), record["homeRoad"]), {})
+                game_id = int(record["gameId"])
+                if game_id not in games:
+                    continue
+                values = stats.setdefault((game_id, record["homeRoad"]), {})
                 for source, destination in REPORT_FIELDS[report].items():
                     value = record.get(source)
                     values[destination] = (
@@ -398,9 +390,6 @@ def download_seasons(
 
     rows = []
     for game in games.values():
-        # Preseason (type 1) is excluded because rosters and incentives differ.
-        if game.get("gameType") not in {2, 3}:
-            continue
         period = game.get("gameOutcome", {}).get("lastPeriodType", "REG")
         row = {
                 "game_id": int(game["id"]),
