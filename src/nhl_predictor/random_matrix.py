@@ -39,7 +39,8 @@ def clean_covariance(
     Rows are observations and columns are variables. The function cleans the
     correlation spectrum so units cannot determine which modes survive, then
     restores the original variances. Replacing bulk eigenvalues by their mean
-    preserves the trace while suppressing sampling noise in their directions.
+    preserves the spectral trace before rescaling the diagonal. Set unit_noise
+    to false to estimate the null variance from the bulk after excluding spikes.
     """
 
     values = np.asarray(observations, dtype=float)

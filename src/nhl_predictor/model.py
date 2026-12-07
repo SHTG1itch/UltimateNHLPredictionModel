@@ -12,6 +12,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from .random_matrix import SpectralDiagnostics, clean_covariance
+from .scoring import BayesianScoring
 
 FORM_FEATURES = (
     "goal_share",
@@ -327,7 +328,9 @@ class BayesianPlackettLuce:
         mean_variance = float(np.diag(cleaned).mean())
         self.diffusion = cleaned * (self.daily_process_variance / max(mean_variance, 1e-12))
 
-    def predict_details(self, home: str, away: str, played_on: date) -> dict[str, float]:
+    def predict_details(
+        self, home: str, away: str, played_on: date, *, game_type: int | None = None,
+    ) -> dict[str, float]:
         """Return win probability and posterior uncertainty for one matchup."""
 
         self._advance_time(played_on)
@@ -543,15 +546,27 @@ class BayesianPlackettLuce:
 
 
 class BayesianModelAverage:
-    """Validation-weighted average of two Bayesian PL specifications."""
+    """Validation-weighted average of outcome and scoring posteriors."""
 
     def __init__(
         self,
         teams: Iterable[str],
         *,
-        probability_temperature: float = 1.10,
+        probability_temperature: float | None = None,
+        scoring_weight: float = 0.35,
+        fast_weight: float | None = None,
+        strategy_weight: float = 1.0,
+        spectral_weight: float = 0.5,
         **model_options: float,
     ) -> None:
+        if not 0.0 <= scoring_weight <= 1.0:
+            raise ValueError("scoring_weight must be in [0, 1]")
+        if probability_temperature is None:
+            probability_temperature = 1.20 if scoring_weight else 1.10
+        if fast_weight is None:
+            fast_weight = 0.70 if scoring_weight else 0.45
+        if not 0.0 <= fast_weight <= 1.0:
+            raise ValueError("fast_weight must be in [0, 1]")
         if probability_temperature <= 0.0:
             raise ValueError("probability_temperature must be positive")
         teams = tuple(teams)
@@ -573,7 +588,11 @@ class BayesianModelAverage:
             BayesianPlackettLuce(teams, **(specification | model_options))
             for specification in specifications
         ]
-        self.weights = np.array([0.55, 0.45])
+        self.weights = np.array([1.0 - fast_weight, fast_weight])
+        self.scoring_weight = scoring_weight
+        self.scoring = BayesianScoring(
+            teams, strategy_weight=strategy_weight, spectral_weight=spectral_weight,
+        ) if scoring_weight else None
         self.probability_temperature = probability_temperature
 
     @property
@@ -587,8 +606,12 @@ class BayesianModelAverage:
 
         for member in self.members:
             member.start_new_season()
+        if self.scoring is not None:
+            self.scoring.start_new_season()
 
-    def predict_details(self, home: str, away: str, played_on: date) -> dict[str, float]:
+    def predict_details(
+        self, home: str, away: str, played_on: date, *, game_type: int | None = None,
+    ) -> dict[str, float]:
         """Average predictive distributions using pre-game model weights."""
 
         member_details = [
@@ -605,11 +628,28 @@ class BayesianModelAverage:
             [details["latent_margin_sd"] ** 2 for details in member_details]
         )
         margin_mean = float(weights @ margin_means)
-        margin_sd = sqrt(max(float(
-            weights @ (margin_variances + margin_means**2) - margin_mean**2
-        ), 0.0))
+        second_moment = float(weights @ (margin_variances + margin_means**2))
         uncalibrated_probability = float(weights @ probabilities)
+        scoring_details = {}
+        scoring_weight = 0.0
+        if self.scoring is not None:
+            scoring_details = self.scoring.predict_details(home, away, played_on, playoffs=game_type == 3)
+            if self.scoring.games_seen:
+                scoring_weight = self.scoring_weight
+                scoring_probability = scoring_details["scoring_probability"]
+                uncalibrated_probability += scoring_weight * (scoring_probability - uncalibrated_probability)
+                scoring_margin = _logit(scoring_probability)
+                total_goals = scoring_details["home_expected_goals"] + scoring_details["away_expected_goals"]
+                # Delta-method slope for converting a log-rate contrast to a
+                # win logit near an even game under the Gaussian goal-difference approximation.
+                scoring_variance = 2.0 * total_goals / pi * scoring_details["scoring_margin_sd"] ** 2
+                margin_mean += scoring_weight * (scoring_margin - margin_mean)
+                second_moment += scoring_weight * (scoring_variance + scoring_margin**2 - second_moment)
+            scoring_details["scoring_weight"] = scoring_weight
+        margin_sd = sqrt(max(second_moment - margin_mean**2, 0.0))
+        interval_temperature = self.probability_temperature if scoring_weight else 1.0
         result = {
+            **scoring_details,
             "home_win_probability": _sigmoid(
                 self.probability_temperature * _logit(uncalibrated_probability)
             ),
@@ -617,8 +657,8 @@ class BayesianModelAverage:
             "probability_temperature": self.probability_temperature,
             "latent_margin_mean": margin_mean,
             "latent_margin_sd": margin_sd,
-            "home_win_epistemic_lower": _sigmoid(margin_mean - 1.96 * margin_sd),
-            "home_win_epistemic_upper": _sigmoid(margin_mean + 1.96 * margin_sd),
+            "home_win_epistemic_lower": _sigmoid(interval_temperature * (margin_mean - 1.96 * margin_sd)),
+            "home_win_epistemic_upper": _sigmoid(interval_temperature * (margin_mean + 1.96 * margin_sd)),
             "james_stein_factor": float(
                 weights @ np.array([
                     details["james_stein_factor"] for details in member_details
@@ -627,7 +667,7 @@ class BayesianModelAverage:
         }
         for index, name in enumerate(self.names):
             result[f"{name}_probability"] = float(probabilities[index])
-            result[f"{name}_weight"] = float(weights[index])
+            result[f"{name}_weight"] = (1.0 - scoring_weight) * float(weights[index])
         for key in (
             "matchup_logit",
             "home_player_elo", "away_player_elo",
@@ -651,10 +691,12 @@ class BayesianModelAverage:
         home_win: bool,
         game: dict | None = None,
     ) -> None:
-        """Update both member posteriors after the held-out result."""
+        """Update the member posteriors after the held-out result."""
 
         for member in self.members:
             member.update(home, away, played_on, home_win, game)
+        if self.scoring is not None and game is not None and {"home_score", "away_score"} <= game.keys():
+            self.scoring.update(home, away, played_on, game)
 
 
 def backtest(
@@ -699,7 +741,7 @@ def backtest(
         results = []
         for row in slate:
             home, away = _franchise(row["home_team"]), _franchise(row["away_team"])
-            details = model.predict_details(home, away, played_on)
+            details = model.predict_details(home, away, played_on, game_type=row.get("game_type"))
             probability = details["home_win_probability"]
             outcome = int(row["home_score"] > row["away_score"])
             elo_probability = 1.0 / (1.0 + 10.0 ** ((elo[away] - elo[home] - 35.0) / 400.0))
@@ -757,13 +799,24 @@ def backtest(
             }
         )
     if isinstance(model, BayesianModelAverage):
+        scoring_weight = model.scoring_weight if model.scoring is not None and model.scoring.games_seen else 0.0
         metrics.update({
-            f"final_{name}_weight": float(weight)
+            f"final_{name}_weight": (1.0 - scoring_weight) * float(weight)
             for name, weight in zip(model.names, model.weights, strict=True)
         })
         metrics["final_player_elos"] = float(len(model.members[0].player_elos))
         metrics["final_chemistry_pairs"] = float(len(model.members[0].chemistry_elos))
         metrics["final_probability_temperature"] = model.probability_temperature
+        if model.scoring is not None:
+            metrics["final_scoring_weight"] = scoring_weight
+            spectral = model.scoring.spectral_diagnostics
+            if spectral is not None:
+                metrics.update({
+                    "scoring_mp_upper_edge": spectral.mp_upper_edge,
+                    "scoring_mp_noise_eigenvalues": float(spectral.noise_eigenvalues),
+                    "scoring_mp_signal_eigenvalues": float(spectral.signal_eigenvalues),
+                    "scoring_mp_samples": float(spectral.samples),
+                })
     # Flat per-season keys keep the CLI JSON easy to consume while exposing
     # regime drift that one aggregate score can hide.
     if all("season" in row for row in predictions):
@@ -862,6 +915,7 @@ def forecast(
             _franchise(row["home_team"]),
             _franchise(row["away_team"]),
             date.fromisoformat(row["game_date"]),
+            game_type=row.get("game_type"),
         )
         predictions.append({**row, **details})
     return predictions

@@ -50,6 +50,9 @@ def main() -> None:
     evaluate.add_argument("--input", default="data/games.csv")
     evaluate.add_argument("--output", default="artifacts/predictions.csv")
     evaluate.add_argument("--evaluate-from", type=int, help="score this season and later")
+    evaluate.add_argument("--legacy-model", action="store_true", help="compare the prior two-member model")
+    evaluate.add_argument("--no-strategy", action="store_true", help="disable the late-tie game")
+    evaluate.add_argument("--no-spectral-drift", action="store_true", help="use diagonal scoring drift")
 
     predict = commands.add_parser("predict", help="forecast one future NHL date")
     predict.add_argument("--date", required=True, help="date in YYYY-MM-DD format")
@@ -70,9 +73,17 @@ def main() -> None:
             )
         )
     elif arguments.command == "backtest":
+        ablations = {}
+        if arguments.legacy_model:
+            ablations["scoring_weight"] = 0.0
+        if arguments.no_strategy:
+            ablations["strategy_weight"] = 0.0
+        if arguments.no_spectral_drift:
+            ablations["spectral_weight"] = 0.0
         predictions, metrics = backtest(
             read_games(arguments.input),
             evaluation_start_season=arguments.evaluate_from,
+            **ablations,
         )
         _write_predictions(predictions, arguments.output)
         print(json.dumps(metrics, indent=2, sort_keys=True))

@@ -134,7 +134,7 @@ def test_positive_part_james_stein_shrinks_team_signal() -> None:
 
 
 def test_model_average_uses_fixed_validation_weights() -> None:
-    model = BayesianModelAverage(["A", "B", "C", "D"])
+    model = BayesianModelAverage(["A", "B", "C", "D"], scoring_weight=0.0)
     played_on = date(2025, 1, 1)
     for member, direction in zip(model.members, (1.0, -1.0), strict=True):
         member.mean[member.index["A"]] = direction
@@ -147,6 +147,18 @@ def test_model_average_uses_fixed_validation_weights() -> None:
     assert details["home_win_probability"] > details["uncalibrated_probability"]
     model.update("A", "B", played_on, True)
     assert np.allclose(model.weights, [0.55, 0.45])
+
+
+def test_model_average_includes_scoring_after_first_result() -> None:
+    model = BayesianModelAverage(["A", "B"])
+    day = date(2025, 1, 1)
+    model.update("A", "B", day, True, {"home_score": 3, "away_score": 2})
+    result = model.predict_details("A", "B", day + timedelta(days=1))
+    components = ("possession", "fast_james_stein", "scoring")
+    assert np.isclose(sum(result[f"{name}_weight"] for name in components), 1.0)
+    assert result["scoring_weight"] > 0.0
+    mixture = sum(result[f"{name}_weight"] * result[f"{name}_probability"] for name in components)
+    assert np.isclose(result["uncalibrated_probability"], mixture)
 
 
 def test_backtest_predicts_before_learning_result() -> None:
