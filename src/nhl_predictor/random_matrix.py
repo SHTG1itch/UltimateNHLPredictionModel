@@ -32,6 +32,7 @@ def clean_covariance(
     observations: ArrayLike,
     *,
     floor: float = 1e-8,
+    unit_noise: bool = True,
 ) -> tuple[NDArray[np.float64], SpectralDiagnostics]:
     """Return a positive-definite covariance with MP noise modes averaged.
 
@@ -55,9 +56,20 @@ def clean_covariance(
     correlation = standardized.T @ standardized / (samples - 1)
     eigenvalues, eigenvectors = np.linalg.eigh(correlation)
 
-    # For X with shape samples x features and unit noise variance, the null
-    # covariance spectrum ends at (1 + sqrt(features / samples))**2.
-    mp_upper = float((1.0 + np.sqrt(features / samples)) ** 2)
+    # Centering removes one degree of freedom. For an estimated noise scale,
+    # fit the mean of the current bulk after removing separated spikes.
+    edge_multiplier = float((1.0 + np.sqrt(features / (samples - 1))) ** 2)
+    mp_upper = edge_multiplier
+    if not unit_noise:
+        for _ in range(features):
+            bulk_count = int(np.searchsorted(eigenvalues, mp_upper, side="right"))
+            if bulk_count == 0:
+                break
+            next_edge = max(float(eigenvalues[:bulk_count].mean()), floor) * edge_multiplier
+            if int(np.searchsorted(eigenvalues, next_edge, side="right")) == bulk_count:
+                mp_upper = next_edge
+                break
+            mp_upper = next_edge
     noise = eigenvalues <= mp_upper
     cleaned_values = np.maximum(eigenvalues, floor)
     if noise.any():
